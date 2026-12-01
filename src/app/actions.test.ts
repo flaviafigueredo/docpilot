@@ -1,0 +1,148 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { InvalidPdfError, PdfPasswordError, PdfTooManyPagesError } from "@/lib/pdfErrors";
+
+// O vectorStore é simulado: nenhum teste chama o Gemini nem o banco de verdade.
+const addChunksBySession = vi.fn();
+const deleteBySession = vi.fn();
+vi.mock("@/lib/vectorStore", () => ({ addChunksBySession, deleteBySession }));
+
+const extractPdfText = vi.fn();
+vi.mock("@/lib/extractPdfText", () => ({ extractPdfText }));
+
+const { uploadPdf } = await import("./actions");
+
+const idle = { status: "idle" as const };
+const maxBytes = 4 * 1024 * 1024;
+
+function buildForm(bytes: Uint8Array): FormData {
+  const form = new FormData();
+  form.set("file", new File([bytes as BlobPart], "teste.pdf", { type: "application/pdf" }));
+  return form;
+}
+
+// Bytes com o começo de um PDF e o tamanho pedido.
+function pdfBytesWithSize(size: number): Uint8Array {
+  const bytes = new Uint8Array(size);
+  bytes.set(new TextEncoder().encode("%PDF-1.7"));
+  return bytes;
+}
+
+const fakePdfBytes = new TextEncoder().encode("%PDF-1.7 conteudo ficticio");
+const validPages = { pages: [{ pageNumber: 1, text: "Texto fictício de teste." }] };
+
+describe("uploadPdf", () => {
+  beforeEach(() => {
+    addChunksBySession.mockReset();
+    deleteBySession.mockReset();
+    extractPdfText.mockReset();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it("aceita um arquivo com exatamente 4 MB", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    const result = await uploadPdf(idle, buildForm(pdfBytesWithSize(maxBytes)));
+    expect(result.status).toBe("success");
+  });
+
+  it("recusa arquivo com 4 MB + 1 byte, sem ler o conteúdo", async () => {
+    const result = await uploadPdf(idle, buildForm(pdfBytesWithSize(maxBytes + 1)));
+    expect(result.status).toBe("error");
+    expect(result.message).toBe("Envie um PDF de até 4 MB e 20 páginas.");
+    expect(extractPdfText).not.toHaveBeenCalled();
+  });
+
+  it("recusa arquivo vazio", async () => {
+    const result = await uploadPdf(idle, buildForm(new Uint8Array(0)));
+    expect(result.message).toBe("Este arquivo não é um PDF. Envie um arquivo .pdf.");
+    expect(extractPdfText).not.toHaveBeenCalled();
+  });
+
+  it("recusa quando o campo file não existe", async () => {
+    const result = await uploadPdf(idle, new FormData());
+    expect(result.message).toBe("Este arquivo não é um PDF. Envie um arquivo .pdf.");
+    expect(extractPdfText).not.toHaveBeenCalled();
+  });
+
+  it("recusa quando o campo file é texto e não um arquivo", async () => {
+    const form = new FormData();
+    form.set("file", "%PDF-1.7 texto");
+    const result = await uploadPdf(idle, form);
+    expect(result.message).toBe("Este arquivo não é um PDF. Envie um arquivo .pdf.");
+  });
+
+  it("recusa arquivo que não é PDF, mesmo com o tipo application/pdf", async () => {
+    const result = await uploadPdf(idle, buildForm(new TextEncoder().encode("texto qualquer")));
+    expect(result.status).toBe("error");
+    expect(result.message).toBe("Este arquivo não é um PDF. Envie um arquivo .pdf.");
+    expect(extractPdfText).not.toHaveBeenCalled();
+  });
+
+  it("trata %PDF- seguido de lixo como PDF corrompido, sem mostrar o erro técnico", async () => {
+    extractPdfText.mockRejectedValue(new InvalidPdfError({ cause: new Error("Invalid PDF structure at byte 42") }));
+    const result = await uploadPdf(idle, buildForm(new TextEncoder().encode("%PDF-lixo lixo lixo")));
+    expect(result.message).toBe("Não consegui ler este PDF. Ele pode estar corrompido. Tente outro arquivo.");
+    expect(result.message).not.toContain("byte 42");
+    expect(addChunksBySession).not.toHaveBeenCalled();
+  });
+
+  it("pede um PDF sem senha quando o arquivo é protegido", async () => {
+    extractPdfText.mockRejectedValue(new PdfPasswordError());
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Este PDF tem senha. Envie um PDF sem senha.");
+    expect(addChunksBySession).not.toHaveBeenCalled();
+  });
+
+  it("usa a mensagem genérica para erro de leitura que não é do arquivo", async () => {
+    extractPdfText.mockRejectedValue(new Error("worker failed to load"));
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Algo deu errado. Tente novamente.");
+    expect(result.message).not.toContain("worker");
+    expect(deleteBySession).not.toHaveBeenCalled();
+  });
+
+  it("recusa PDF com mais de 20 páginas", async () => {
+    extractPdfText.mockRejectedValue(new PdfTooManyPagesError(21));
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Envie um PDF de até 4 MB e 20 páginas.");
+    expect(addChunksBySession).not.toHaveBeenCalled();
+  });
+
+  it("mostra a mensagem do PRD quando o PDF não tem texto", async () => {
+    extractPdfText.mockResolvedValue({
+      pages: [
+        { pageNumber: 1, text: "" },
+        { pageNumber: 2, text: " " },
+      ],
+    });
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Não consegui ler este PDF. Ele parece ser uma imagem.");
+    expect(addChunksBySession).not.toHaveBeenCalled();
+  });
+
+  it("usa a mensagem genérica e apaga a sessão quando o salvamento falha", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    addChunksBySession.mockRejectedValue(new Error("connection refused"));
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Algo deu errado. Tente novamente.");
+    expect(result.message).not.toContain("connection");
+    expect(deleteBySession).toHaveBeenCalledTimes(1);
+    expect(deleteBySession).toHaveBeenCalledWith(addChunksBySession.mock.calls[0][0]);
+  });
+
+  it("mantém a mensagem genérica se a limpeza também falhar", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    addChunksBySession.mockRejectedValue(new Error("connection refused"));
+    deleteBySession.mockRejectedValue(new Error("cleanup failed"));
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Algo deu errado. Tente novamente.");
+  });
+
+  it("salva os chunks com um session_id UUID quando o PDF é válido", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.status).toBe("success");
+    expect(result.sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(addChunksBySession).toHaveBeenCalledWith(result.sessionId, expect.any(Array));
+    expect(deleteBySession).not.toHaveBeenCalled();
+  });
+});
