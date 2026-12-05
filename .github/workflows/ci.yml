@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+# O workflow só pode ler o código do repositório
+permissions:
+  contents: read
+
+# Cancela a execução anterior do mesmo PR quando chega um novo push; na main, as execuções seguem até o fim
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    # Limite de tempo para o job, evitando que um passo travado rode por horas
+    timeout-minutes: 10
+
+    steps:
+      # Não deixa o token do checkout salvo no git, já que os passos seguintes não precisam dele
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run lint
+
+      # Gera os tipos do Next (como LayoutProps), que não ficam no Git e o tsc precisa
+      - run: npx next typegen
+
+      - run: npx tsc --noEmit
+
+      - run: npm test
+
+      - run: npm run build
