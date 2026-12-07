@@ -1,0 +1,7 @@
+export const maxQuestionLength = 300;
+export const searchResultCount = 3;
+
+export const emptyQuestionMessage = "Escreva uma pergunta.";
+export const questionTooLongMessage = "A pergunta pode ter no máximo 300 caracteres.";
+export const notFoundMessage = "Não encontrei essa informação no documento.";
+export const quotaExceededMessage = "O demo está sem cota no momento. Tente mais tarde.";

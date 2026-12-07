@@ -2,11 +2,12 @@ import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { PGVectorStore } from "@langchain/community/vectorstores/pgvector";
 import { Document } from "@langchain/core/documents";
 import pg from "pg";
+import { isValidSessionId } from "./sessionId";
 
 export const embeddingDimensions = 768;
 export const chunksTableName = "chunks";
 
-function readEnv(name: string): string {
+export function readEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
     throw new Error(`Missing environment variable: ${name}`);
@@ -46,10 +47,8 @@ function createVectorStore(
   });
 }
 
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function assertSessionId(sessionId: string): void {
-  if (typeof sessionId !== "string" || !uuidPattern.test(sessionId)) {
+  if (!isValidSessionId(sessionId)) {
     throw new Error("Invalid sessionId: expected a UUID");
   }
 }
