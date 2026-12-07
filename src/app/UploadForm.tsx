@@ -21,8 +21,16 @@ async function submitPdf(previousState: UploadState, formData: FormData): Promis
   }
 }
 
-export default function UploadForm() {
-  const [state, formAction, isPending] = useActionState(submitPdf, initialState);
+type UploadFormProps = { onUploaded: (sessionId: string, fileName: string) => void };
+
+export default function UploadForm({ onUploaded }: UploadFormProps) {
+  const [state, formAction, isPending] = useActionState(async (previousState: UploadState, formData: FormData) => {
+    const result = await submitPdf(previousState, formData);
+    if (result.status === "success" && result.sessionId && result.fileName) {
+      onUploaded(result.sessionId, result.fileName);
+    }
+    return result;
+  }, initialState);
 
   return (
     <form action={formAction}>
@@ -34,20 +42,6 @@ export default function UploadForm() {
 
       {isPending && <p role="status">Lendo documento...</p>}
       {state.status === "error" && <p role="alert">{state.message}</p>}
-      {state.status === "success" && !isPending && <p role="status">Documento pronto: {state.fileName}</p>}
-
-      {state.debugChunks && !isPending && (
-        <section>
-          <h2>Chunks criados: {state.debugChunks.length}</h2>
-          <ol>
-            {state.debugChunks.map((chunk, index) => (
-              <li key={index}>
-                (página {chunk.pageNumber}) {chunk.preview}
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
     </form>
   );
 }

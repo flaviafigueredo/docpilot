@@ -21,8 +21,6 @@ export type UploadState = {
   message?: string;
   sessionId?: string;
   fileName?: string;
-  // Só preenchido em desenvolvimento, para conferir como o texto foi dividido.
-  debugChunks?: { pageNumber: number; preview: string }[];
 };
 
 const pdfSignature = "%PDF-";
@@ -62,7 +60,7 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
         return { status: "error", message: fileTooLargeMessage };
       }
       if (error instanceof InvalidPdfError) {
-        console.error("extractPdfText failed", error);
+        console.error("extractPdfText failed", error.message);
         return { status: "error", message: corruptedPdfMessage };
       }
       throw error;
@@ -79,19 +77,15 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
       chunks.map((chunk) => new Document({ pageContent: chunk.content, metadata: { page_number: chunk.pageNumber } })),
     );
 
-    const state: UploadState = { status: "success", sessionId, fileName: file.name };
-    if (process.env.NODE_ENV === "development") {
-      state.debugChunks = chunks.map((chunk) => ({ pageNumber: chunk.pageNumber, preview: chunk.content.slice(0, 80) }));
-    }
-    return state;
+    return { status: "success", sessionId, fileName: file.name };
   } catch (error) {
-    console.error("uploadPdf failed", error);
+    console.error("uploadPdf failed", error instanceof Error ? error.message : "unknown error");
     // Se o salvamento falhou no meio, apaga o que já foi gravado para não deixar dados órfãos.
     if (sessionId) {
       try {
         await deleteBySession(sessionId);
       } catch (cleanupError) {
-        console.error("deleteBySession failed", cleanupError);
+        console.error("deleteBySession failed", cleanupError instanceof Error ? cleanupError.message : "unknown error");
       }
     }
     return { status: "error", message: unexpectedErrorMessage };

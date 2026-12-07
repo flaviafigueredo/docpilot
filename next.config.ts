@@ -4,6 +4,10 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   reactCompiler: true,
+  logging: {
+    // Impede que o terminal de desenvolvimento mostre os argumentos das Server Actions, como a pergunta.
+    serverFunctions: false,
+  },
   experimental: {
     agentUpgrade: false,
     serverActions: {

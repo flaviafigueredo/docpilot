@@ -1,0 +1,67 @@
+.chat {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 720px;
+  height: 100dvh;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.header,
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0;
+}
+
+.header {
+  justify-content: space-between;
+}
+
+.fileName {
+  min-width: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.history ul {
+  list-style: none;
+}
+
+.message {
+  padding: 12px 0;
+}
+
+.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.citations {
+  margin-top: 8px;
+  font-size: 14px;
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+}
+
+.header button,
+.footer button,
+.input {
+  padding: 8px 12px;
+  font: inherit;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
