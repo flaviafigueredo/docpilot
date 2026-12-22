@@ -2,6 +2,7 @@
 
 import { buildPrompt } from "@/lib/buildPrompt";
 import {
+  chatTimeoutMs,
   emptyQuestionMessage,
   maxQuestionLength,
   notFoundMessage,
@@ -11,12 +12,14 @@ import {
 } from "@/lib/chatLimits";
 import { createChatModel } from "@/lib/chatModel";
 import { buildCitations, type Citation } from "@/lib/citation";
+import { cleanText } from "@/lib/cleanText";
 import { CodedError } from "@/lib/codedError";
 import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
 import { unexpectedErrorMessage } from "@/lib/pdfLimits";
 import { isQuotaError } from "@/lib/quotaError";
 import { isValidSessionId } from "@/lib/sessionId";
 import { deleteBySession, searchBySession } from "@/lib/vectorStore";
+import { withChatTimeout } from "@/lib/withChatTimeout";
 
 export type AskResult =
   | { status: "success"; answer: string; citations: Citation[] }
@@ -37,24 +40,25 @@ export async function askQuestion(sessionId: string, question: string): Promise<
     logEvent("questionRejected", { requestId, reason: "invalidSession" });
     return { status: "error", message: unexpectedErrorMessage };
   }
-  const trimmed = typeof question === "string" ? question.trim() : "";
-  if (!trimmed) {
+  const cleanQuestion = typeof question === "string" ? cleanText(question) : "";
+  if (!cleanQuestion) {
     logEvent("questionRejected", { requestId, reason: "emptyQuestion" });
     return { status: "error", message: emptyQuestionMessage };
   }
-  if (trimmed.length > maxQuestionLength) {
+  if (cleanQuestion.length > maxQuestionLength) {
     logEvent("questionRejected", { requestId, reason: "questionTooLong" });
     return { status: "error", message: questionTooLongMessage };
   }
 
   try {
-    const chunks = await searchBySession(sessionId, trimmed, searchResultCount);
+    const chunks = await searchBySession(sessionId, cleanQuestion, searchResultCount);
     if (chunks.length === 0) {
       logEvent("questionAnswered", { requestId, durationMs: Date.now() - startedAt, chunkCount: 0 });
       return { status: "success", answer: notFoundMessage, citations: [] };
     }
 
-    const response = await createChatModel().invoke(buildPrompt(trimmed, chunks));
+    const prompt = buildPrompt(cleanQuestion, chunks);
+    const response = await withChatTimeout(createChatModel().invoke(prompt), chatTimeoutMs);
     const answer = response.text.trim();
     if (!answer) {
       throw new CodedError("emptyAnswer", "Empty answer from the chat model");

@@ -23,6 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   // A pergunta, o texto do documento e o session_id nunca podem aparecer no log.
   const logged = readConsoleText();
   expect(logged).not.toContain(sessionId);
@@ -31,11 +32,12 @@ afterEach(() => {
 });
 
 describe("askQuestion: validação", () => {
-  it.each(["", "   \n "])("recusa pergunta vazia (%j)", async (question) => {
+  it.each(["", "   \n ", "\0\0", " \0\n\0 "])("recusa pergunta vazia (%j)", async (question) => {
     const result = await askQuestion(sessionId, question);
 
     expect(result).toEqual({ status: "error", message: "Escreva uma pergunta." });
     expect(searchBySession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("recusa 301 caracteres", async () => {
@@ -70,6 +72,13 @@ describe("askQuestion: resposta", () => {
       answer: "O prazo é de 10 dias.",
       citations: [{ pageNumber: 2, excerpt: "O prazo é de 10 dias." }],
     });
+  });
+
+  it("limpa a pergunta como os trechos, na busca e no prompt", async () => {
+    await askQuestion(sessionId, " Qual\r\n\n o\0   prazo?\n");
+
+    expect(searchBySession).toHaveBeenCalledWith(sessionId, "Qual o prazo?", 3);
+    expect(JSON.stringify(invoke.mock.calls[0][0])).toContain("Qual o prazo?");
   });
 
   it("ignora citação inventada pelo modelo", async () => {
@@ -130,6 +139,22 @@ describe("askQuestion: erros", () => {
         errorName: "Error",
         errorCode: "500",
       },
+    ]);
+  });
+
+  it("desiste do chat depois de 30 segundos, com a mensagem genérica", async () => {
+    vi.useFakeTimers();
+    invoke.mockReturnValue(new Promise(() => {}));
+    const onSettled = vi.fn();
+
+    const pending = askQuestion(sessionId, "Qual o prazo?").finally(onSettled);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(onSettled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await pending).toEqual(genericResult);
+    expect(readLoggedEvents()).toEqual([
+      expect.objectContaining({ event: "questionFailed", errorName: "CodedError", errorCode: "chatTimeout" }),
     ]);
   });
 

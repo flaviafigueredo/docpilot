@@ -7,6 +7,7 @@ export function createChatModel(): ChatGoogleGenerativeAI {
     apiKey: readEnv("GEMINI_API_KEY"),
     model: "gemini-3.5-flash-lite",
     temperature: 0,
-    maxRetries: 2,
+    // Sem novas tentativas, porque elas continuariam gastando cota depois do prazo do withChatTimeout.
+    maxRetries: 0,
   });
 }

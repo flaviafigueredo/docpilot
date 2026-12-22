@@ -31,6 +31,11 @@ function pdfBytesWithSize(size: number): Uint8Array {
 const fakePdfBytes = new TextEncoder().encode("%PDF-1.7 conteudo ficticio");
 const validPages = { pages: [{ pageNumber: 1, text: "Texto fictício de teste." }] };
 
+// Cada página curta vira um trecho, então só o teto de trechos pode recusar.
+function buildShortPages(count: number) {
+  return Array.from({ length: count }, (_, index) => ({ pageNumber: index + 1, text: "Texto fictício." }));
+}
+
 describe("uploadPdf", () => {
   beforeEach(() => {
     addChunksBySession.mockReset();
@@ -205,6 +210,46 @@ describe("uploadPdf", () => {
         { pageNumber: 2, text: " " },
       ],
     });
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Não consegui ler este PDF. Ele parece ser uma imagem.");
+    expect(addChunksBySession).not.toHaveBeenCalled();
+  });
+
+  it("trata PDF só com caracteres nulos como PDF sem texto", async () => {
+    extractPdfText.mockResolvedValue({ pages: [{ pageNumber: 1, text: "\0\0 \0" }] });
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.message).toBe("Não consegui ler este PDF. Ele parece ser uma imagem.");
+    expect(addChunksBySession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["60.001 caracteres", [{ pageNumber: 1, text: "a".repeat(60_001) }]],
+    ["81 trechos", buildShortPages(81)],
+  ])("recusa PDF com %s sem salvar nem gerar vetores", async (_label, pages) => {
+    extractPdfText.mockResolvedValue({ pages });
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result).toEqual({
+      status: "error",
+      message: "Este PDF tem texto demais para o demo. Envie um menor.",
+    });
+    expect(addChunksBySession).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      { event: "uploadRejected", requestId: anyRequestId, reason: "tooMuchText", pageCount: pages.length },
+    ]);
+  });
+
+  it.each([
+    ["60.000 caracteres", [{ pageNumber: 1, text: "a".repeat(60_000) }], 75],
+    ["80 trechos", buildShortPages(80), 80],
+  ])("aceita PDF com exatamente %s", async (_label, pages, chunkCount) => {
+    extractPdfText.mockResolvedValue({ pages });
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.status).toBe("success");
+    expect(addChunksBySession.mock.calls[0][1]).toHaveLength(chunkCount);
+  });
+
+  it("trata PDF só com espaços como PDF sem texto, mesmo acima de 60.000", async () => {
+    extractPdfText.mockResolvedValue({ pages: [{ pageNumber: 1, text: " \n".repeat(40_000) }] });
     const result = await uploadPdf(idle, buildForm(fakePdfBytes));
     expect(result.message).toBe("Não consegui ler este PDF. Ele parece ser uma imagem.");
     expect(addChunksBySession).not.toHaveBeenCalled();

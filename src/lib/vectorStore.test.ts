@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { anyRequestId, readConsoleText, readLoggedEvents, silenceConsole } from "./consoleCapture";
+import { embeddingTimeoutMs } from "./documentEmbeddings";
 import { createRequestId, describeError, logEvent } from "./logEvent";
 
 // O banco e o fetch são simulados: nenhum teste chama o Neon nem o Gemini de verdade.
@@ -13,11 +14,13 @@ vi.mock("pg", () => {
     }
     query = query;
     on = onPoolEvent;
+    end = async () => {};
   }
   return { default: { Pool }, Pool };
 });
 
-const { addChunksBySession, createPool, deleteBySession, readEnv, searchBySession } = await import("./vectorStore");
+const { addChunksBySession, closeVectorStorePool, createPool, deleteBySession, readEnv, searchBySession } =
+  await import("./vectorStore");
 
 const sessionId = "123e4567-e89b-12d3-a456-426614174000";
 const firstVector = Array(768).fill(0.25);
@@ -53,6 +56,7 @@ beforeEach(() => {
   vi.stubEnv("GEMINI_API_KEY", "fake-key");
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -125,12 +129,8 @@ describe("addChunksBySession", () => {
 });
 
 describe("searchBySession", () => {
-  function mockQueryVector(): void {
-    fetchMock.mockResolvedValueOnce(Response.json({ embedding: { values: secondVector } }));
-  }
-
   it("busca só os trechos da sessão, com o vetor da pergunta", async () => {
-    mockQueryVector();
+    mockVectors(secondVector);
     const metadata = { session_id: sessionId, page_number: 2 };
     query.mockResolvedValue({ rows: [{ id: "1", content: "Texto", metadata, _distance: 0.1 }] });
 
@@ -146,16 +146,31 @@ describe("searchBySession", () => {
   it("gera o vetor da pergunta com o mesmo modelo, dimensão e tipo de tarefa do upload", async () => {
     mockVectors(firstVector);
     await addChunksBySession(sessionId, [{ content: "Texto", pageNumber: 1 }]);
-    mockQueryVector();
+    mockVectors(secondVector);
     await searchBySession(sessionId, "Pergunta?", 3);
 
     const upload = readRequest(0);
     const search = readRequest(1);
     expect(upload.url).toContain("/models/gemini-embedding-2:batchEmbedContents");
-    expect(search.url).toContain("/models/gemini-embedding-2:embedContent");
+    expect(search.url).toBe(upload.url);
     expect(upload.body.requests[0].outputDimensionality).toBe(768);
-    expect(search.body.outputDimensionality).toBe(768);
-    expect(search.body.taskType).toBe(upload.body.requests[0].taskType);
+    expect(search.body.requests).toEqual([
+      { ...upload.body.requests[0], content: { role: "user", parts: [{ text: "Pergunta?" }] } },
+    ]);
+  });
+
+  it("desiste quando o vetor da pergunta não chega no prazo", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(
+      (_url, { signal }) =>
+        new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+    );
+
+    const caught = searchBySession(sessionId, "Pergunta?", 3).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(embeddingTimeoutMs);
+
+    expect(describeError(await caught).errorName).toBe("AbortError");
+    expect(query).not.toHaveBeenCalled();
   });
 });
 
@@ -168,13 +183,26 @@ it.each(["", "abc", `${sessionId}' OR 1=1`])("recusa sessionId inválido (%j) se
   expect(query).not.toHaveBeenCalled();
 });
 
-it("tenta o vetor da pergunta só mais uma vez quando o Gemini falha", async () => {
-  fetchMock.mockImplementation(async () => Response.json({ error: { message: "failed" } }, { status: 500 }));
+it.each([429, 500])("deixa o erro %i da pergunta visível, sem tentar de novo", async (status) => {
+  fetchMock.mockImplementation(async () => Response.json({ error: { message: "failed" } }, { status }));
 
-  await expect(searchBySession(sessionId, "Pergunta?", 3)).rejects.toMatchObject({ status: 500 });
+  await expect(searchBySession(sessionId, "Pergunta?", 3)).rejects.toMatchObject({ status });
 
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-}, 15_000);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(query).not.toHaveBeenCalled();
+});
+
+it("falha antes de chamar o Gemini quando a DATABASE_URL falta", async () => {
+  // Fecha a conexão guardada pelos outros testes, para a variável ser lida de novo.
+  await closeVectorStorePool();
+  vi.stubEnv("DATABASE_URL", "");
+  const missingUrl = { code: "missingEnv:DATABASE_URL" };
+
+  await expect(addChunksBySession(sessionId, [{ content: "Texto", pageNumber: 1 }])).rejects.toMatchObject(missingUrl);
+  await expect(searchBySession(sessionId, "Pergunta?", 3)).rejects.toMatchObject(missingUrl);
+
+  expect(fetchMock).not.toHaveBeenCalled();
+});
 
 it("cria o pool com prazo para conectar e para cada consulta", () => {
   createPool();
