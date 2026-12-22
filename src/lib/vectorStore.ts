@@ -2,6 +2,7 @@ import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { PGVectorStore } from "@langchain/community/vectorstores/pgvector";
 import { Document } from "@langchain/core/documents";
 import pg from "pg";
+import { CodedError } from "./codedError";
 import { isValidSessionId } from "./sessionId";
 
 export const embeddingDimensions = 768;
@@ -10,7 +11,7 @@ export const chunksTableName = "chunks";
 export function readEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
-    throw new Error(`Missing environment variable: ${name}`);
+    throw new CodedError(`missingEnv:${name}`, `Missing environment variable: ${name}`);
   }
   return value;
 }

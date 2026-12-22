@@ -1,5 +1,6 @@
 import { Document } from "@langchain/core/documents";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { anyRequestId, breakConsole, readConsoleText, readLoggedEvents, silenceConsole } from "@/lib/consoleCapture";
 
 // O vectorStore e o modelo de chat são simulados: nenhum teste chama o Gemini nem o banco.
 const searchBySession = vi.fn();
@@ -13,18 +14,18 @@ const { askQuestion, resetSession } = await import("./chatActions");
 
 const sessionId = "123e4567-e89b-12d3-a456-426614174000";
 const chunks = [new Document({ pageContent: "O prazo é de 10 dias.", metadata: { page_number: 2 } })];
-const consoleError = vi.spyOn(console, "error");
 
 beforeEach(() => {
   searchBySession.mockReset().mockResolvedValue(chunks);
   deleteBySession.mockReset();
   invoke.mockReset().mockResolvedValue({ text: "O prazo é de 10 dias." });
-  consoleError.mockReset().mockImplementation(() => {});
+  silenceConsole();
 });
 
 afterEach(() => {
-  // A pergunta e o texto do documento nunca podem aparecer no log.
-  const logged = JSON.stringify(consoleError.mock.calls);
+  // A pergunta, o texto do documento e o session_id nunca podem aparecer no log.
+  const logged = readConsoleText();
+  expect(logged).not.toContain(sessionId);
   expect(logged).not.toContain("Qual o prazo?");
   expect(logged).not.toContain("10 dias");
 });
@@ -117,17 +118,86 @@ describe("askQuestion: erros", () => {
     expect(await askQuestion(sessionId, "Qual o prazo?")).toEqual(quotaResult);
   });
 
-  it("usa a mensagem genérica e registra só a mensagem do erro", async () => {
-    invoke.mockRejectedValue(Object.assign(new Error("server exploded"), { status: 500, detail: "10 dias" }));
+  it("usa a mensagem genérica e registra só o nome e o código do erro", async () => {
+    invoke.mockRejectedValue(Object.assign(new Error("Qual o prazo?"), { status: 500, detail: "10 dias" }));
 
     expect(await askQuestion(sessionId, "Qual o prazo?")).toEqual(genericResult);
-    expect(consoleError).toHaveBeenCalledWith("askQuestion failed", "server exploded");
+    expect(readLoggedEvents()).toEqual([
+      {
+        event: "questionFailed",
+        requestId: anyRequestId,
+        durationMs: expect.any(Number),
+        errorName: "Error",
+        errorCode: "500",
+      },
+    ]);
   });
 
   it("trata resposta vazia do modelo como erro", async () => {
     invoke.mockResolvedValue({ text: "  " });
 
     expect(await askQuestion(sessionId, "Qual o prazo?")).toEqual(genericResult);
+    expect(readLoggedEvents()).toEqual([
+      {
+        event: "questionFailed",
+        requestId: anyRequestId,
+        durationMs: expect.any(Number),
+        errorName: "CodedError",
+        errorCode: "emptyAnswer",
+      },
+    ]);
+  });
+});
+
+describe("askQuestion: log", () => {
+  it.each([
+    [[], 0],
+    [chunks, 1],
+  ])("registra a quantidade de trechos da resposta (caso %#)", async (found, chunkCount) => {
+    searchBySession.mockResolvedValue(found);
+
+    await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(readLoggedEvents()).toEqual([
+      { event: "questionAnswered", requestId: anyRequestId, durationMs: expect.any(Number), chunkCount },
+    ]);
+  });
+
+  it.each([
+    ["abc", "Qual o prazo?", "invalidSession"],
+    [sessionId, " ", "emptyQuestion"],
+    [sessionId, "a".repeat(301), "questionTooLong"],
+  ])("registra o motivo da recusa (caso %#)", async (id, question, reason) => {
+    await askQuestion(id, question);
+
+    expect(readLoggedEvents()).toEqual([{ event: "questionRejected", requestId: anyRequestId, reason }]);
+  });
+});
+
+describe("console com falha", () => {
+  beforeEach(breakConsole);
+
+  it("ainda devolve a resposta", async () => {
+    const result = await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(result).toEqual({
+      status: "success",
+      answer: "O prazo é de 10 dias.",
+      citations: [{ pageNumber: 2, excerpt: "O prazo é de 10 dias." }],
+    });
+  });
+
+  it("ainda devolve a mensagem de erro da pergunta", async () => {
+    invoke.mockRejectedValue(new Error("server exploded"));
+
+    const result = await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(result).toEqual({ status: "error", message: "Algo deu errado. Tente novamente." });
+  });
+
+  it("ainda apaga a sessão", async () => {
+    expect(await resetSession(sessionId)).toEqual({ status: "success" });
+    expect(deleteBySession).toHaveBeenCalledWith(sessionId);
   });
 });
 
@@ -135,6 +205,7 @@ describe("resetSession", () => {
   it("apaga só a sessão informada", async () => {
     expect(await resetSession(sessionId)).toEqual({ status: "success" });
     expect(deleteBySession).toHaveBeenCalledWith(sessionId);
+    expect(readLoggedEvents()).toEqual([{ event: "sessionReset", requestId: anyRequestId }]);
   });
 
   it("recusa sessionId inválido", async () => {
@@ -146,5 +217,6 @@ describe("resetSession", () => {
     deleteBySession.mockRejectedValue(new Error("connection refused"));
 
     expect(await resetSession(sessionId)).toEqual({ status: "error" });
+    expect(readLoggedEvents()).toEqual([{ event: "sessionResetFailed", requestId: anyRequestId, errorName: "Error" }]);
   });
 });

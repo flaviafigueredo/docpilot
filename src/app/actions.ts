@@ -3,6 +3,7 @@
 import { Document } from "@langchain/core/documents";
 import { splitIntoChunks } from "@/lib/chunking";
 import { extractPdfText } from "@/lib/extractPdfText";
+import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
 import { InvalidPdfError, PdfPasswordError, PdfTooManyPagesError } from "@/lib/pdfErrors";
 import {
   corruptedPdfMessage,
@@ -26,13 +27,17 @@ export type UploadState = {
 const pdfSignature = "%PDF-";
 
 export async function uploadPdf(_previousState: UploadState, formData: FormData): Promise<UploadState> {
+  const requestId = createRequestId();
+  const startedAt = Date.now();
   const file = formData.get("file");
 
   // Todas as validações acontecem aqui no servidor, mesmo que a tela também confira.
   if (!(file instanceof File) || file.size === 0) {
+    logEvent("uploadRejected", { requestId, reason: "notPdf" });
     return { status: "error", message: notPdfMessage };
   }
   if (file.size > maxFileBytes) {
+    logEvent("uploadRejected", { requestId, reason: "fileTooLarge" });
     return { status: "error", message: fileTooLargeMessage };
   }
 
@@ -44,6 +49,7 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
 
     // Confere o início do arquivo, porque o tipo informado pelo navegador pode ser falso.
     if (new TextDecoder().decode(data.slice(0, pdfSignature.length)) !== pdfSignature) {
+      logEvent("uploadRejected", { requestId, reason: "notPdf" });
       return { status: "error", message: notPdfMessage };
     }
 
@@ -54,13 +60,15 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
       readResult = await extractPdfText(data);
     } catch (error) {
       if (error instanceof PdfPasswordError) {
+        logEvent("uploadRejected", { requestId, reason: "passwordProtected" });
         return { status: "error", message: passwordPdfMessage };
       }
       if (error instanceof PdfTooManyPagesError) {
+        logEvent("uploadRejected", { requestId, reason: "tooManyPages" });
         return { status: "error", message: fileTooLargeMessage };
       }
       if (error instanceof InvalidPdfError) {
-        console.error("extractPdfText failed", error.message);
+        logEvent("uploadRejected", { requestId, reason: "corruptedPdf" });
         return { status: "error", message: corruptedPdfMessage };
       }
       throw error;
@@ -68,6 +76,7 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
 
     const chunks = splitIntoChunks(readResult.pages);
     if (chunks.length === 0) {
+      logEvent("uploadRejected", { requestId, reason: "noText", pageCount: readResult.pages.length });
       return { status: "error", message: noTextMessage };
     }
 
@@ -77,15 +86,21 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
       chunks.map((chunk) => new Document({ pageContent: chunk.content, metadata: { page_number: chunk.pageNumber } })),
     );
 
+    logEvent("uploadSucceeded", {
+      requestId,
+      durationMs: Date.now() - startedAt,
+      pageCount: readResult.pages.length,
+      chunkCount: chunks.length,
+    });
     return { status: "success", sessionId, fileName: file.name };
   } catch (error) {
-    console.error("uploadPdf failed", error instanceof Error ? error.message : "unknown error");
+    logEvent("uploadFailed", { requestId, durationMs: Date.now() - startedAt, ...describeError(error) });
     // Se o salvamento falhou no meio, apaga o que já foi gravado para não deixar dados órfãos.
     if (sessionId) {
       try {
         await deleteBySession(sessionId);
       } catch (cleanupError) {
-        console.error("deleteBySession failed", cleanupError instanceof Error ? cleanupError.message : "unknown error");
+        logEvent("uploadCleanupFailed", { requestId, ...describeError(cleanupError) });
       }
     }
     return { status: "error", message: unexpectedErrorMessage };
