@@ -17,6 +17,7 @@ type RejectionReason =
   | "passwordProtected"
   | "corruptedPdf"
   | "noText"
+  | "tooMuchText"
   | "invalidSession"
   | "emptyQuestion"
   | "questionTooLong";
@@ -70,7 +71,7 @@ const errorCodePatterns = [
   /^\d{1,3}$/, // status HTTP, como 429
   /^(?=.*\d)[0-9A-Z]{5}$/, // Postgres, como 23502
   /^(?:E[A-Z]+|[A-Z]+(?:_[A-Z]+)+)$/, // Node, como ECONNREFUSED e ERR_INVALID_URL
-  /^(?:emptyAnswer|invalidEmbedding|missingEnv:[A-Z][A-Z0-9_]*)$/, // códigos de codedError.ts
+  /^(?:emptyAnswer|chatTimeout|invalidEmbedding|missingEnv:[A-Z][A-Z0-9_]*)$/, // códigos de codedError.ts
 ];
 
 function matchesAny(value: unknown, patterns: RegExp[]): boolean {

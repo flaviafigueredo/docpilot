@@ -1,7 +1,7 @@
 "use server";
 
 import { quotaExceededMessage } from "@/lib/chatLimits";
-import { splitIntoChunks } from "@/lib/chunking";
+import { buildDocumentChunks } from "@/lib/documentChunks";
 import { extractPdfText } from "@/lib/extractPdfText";
 import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
 import { InvalidPdfError, PdfPasswordError, PdfTooManyPagesError } from "@/lib/pdfErrors";
@@ -12,6 +12,7 @@ import {
   noTextMessage,
   notPdfMessage,
   passwordPdfMessage,
+  tooMuchTextMessage,
   unexpectedErrorMessage,
 } from "@/lib/pdfLimits";
 import type { PdfReadResult } from "@/lib/extractPdfText";
@@ -75,7 +76,11 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
       throw error;
     }
 
-    const chunks = splitIntoChunks(readResult.pages);
+    const chunks = buildDocumentChunks(readResult.pages);
+    if (!chunks) {
+      logEvent("uploadRejected", { requestId, reason: "tooMuchText", pageCount: readResult.pages.length });
+      return { status: "error", message: tooMuchTextMessage };
+    }
     if (chunks.length === 0) {
       logEvent("uploadRejected", { requestId, reason: "noText", pageCount: readResult.pages.length });
       return { status: "error", message: noTextMessage };
@@ -93,7 +98,8 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
     return { status: "success", sessionId, fileName: file.name };
   } catch (error) {
     logEvent("uploadFailed", { requestId, durationMs: Date.now() - startedAt, ...describeError(error) });
-    // Se o salvamento falhou no meio, apaga o que já foi gravado para não deixar dados órfãos.
+    // O INSERT grava tudo ou nada, mas a resposta do banco pode se perder depois de ele gravar.
+    // Como a pessoa vê um erro nesse caso, apaga a sessão para não deixar trechos órfãos.
     if (sessionId) {
       try {
         await deleteBySession(sessionId);

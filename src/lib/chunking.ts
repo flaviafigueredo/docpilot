@@ -1,3 +1,5 @@
+import { cleanText } from "./cleanText";
+
 export type PageText = {
   pageNumber: number;
   text: string;
@@ -78,8 +80,8 @@ export function splitIntoChunks(pages: PageText[], options: ChunkOptions = {}): 
   const chunks: TextChunk[] = [];
 
   for (const page of pages) {
-    // Junta espaços e quebras de linha repetidos para medir só o texto útil.
-    const text = page.text.replace(/\s+/g, " ").trim();
+    // Limpa antes de cortar para medir só o texto útil.
+    const text = cleanText(page.text);
     if (text.length === 0) {
       continue;
     }

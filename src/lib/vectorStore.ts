@@ -1,10 +1,10 @@
-import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { PGVectorStore } from "@langchain/community/vectorstores/pgvector";
 import type { Document } from "@langchain/core/documents";
+import type { EmbeddingsInterface } from "@langchain/core/embeddings";
 import pg from "pg";
 import type { TextChunk } from "./chunking";
 import { CodedError } from "./codedError";
-import { embeddingDimensions, embeddingModel, embedTexts } from "./documentEmbeddings";
+import { embedTexts } from "./documentEmbeddings";
 import { createRequestId, describeError, logEvent } from "./logEvent";
 import { isValidSessionId } from "./sessionId";
 
@@ -33,15 +33,14 @@ export function createPool(): pg.Pool {
   return pool;
 }
 
-// Gera o vetor da pergunta, com o mesmo modelo e a mesma dimensão dos vetores gravados.
-// maxRetries baixo evita que uma falha do Gemini gaste a cota e deixe a pessoa esperando.
-export function createEmbeddings(): GoogleGenerativeAIEmbeddings {
-  return new GoogleGenerativeAIEmbeddings({
-    apiKey: readEnv("GEMINI_API_KEY"),
-    model: embeddingModel,
-    outputDimensionality: embeddingDimensions,
-    maxRetries: 1,
-  });
+// Adapta o embedTexts ao formato do LangChain, para a pergunta e o upload usarem o mesmo modelo e dimensão.
+// O embedQuery do LangChain não serve porque não aceita limite de tempo.
+export function createEmbeddings(): EmbeddingsInterface {
+  const apiKey = readEnv("GEMINI_API_KEY");
+  return {
+    embedDocuments: (texts) => embedTexts(apiKey, texts),
+    embedQuery: async (text) => (await embedTexts(apiKey, [text]))[0],
+  };
 }
 
 // A tabela é criada por scripts/createTables.ts, e o store só é usado na busca.
@@ -94,10 +93,12 @@ const insertChunksSql = `
 // O INSERT é nosso porque o addDocuments da PGVectorStore escreve o erro do banco, com texto do PDF, no console.
 export async function addChunksBySession(sessionId: string, chunks: TextChunk[]): Promise<void> {
   assertSessionId(sessionId);
+  // Vem antes do Gemini para a falta da DATABASE_URL não gastar cota.
+  const pool = getSharedPool();
   // O Postgres não aceita o caractere nulo em colunas de texto.
   const contents = chunks.map((chunk) => chunk.content.replaceAll("\0", ""));
   const vectors = await embedTexts(readEnv("GEMINI_API_KEY"), contents);
-  await getSharedPool().query(insertChunksSql, [
+  await pool.query(insertChunksSql, [
     sessionId,
     contents,
     vectors.map((vector) => `[${vector.join(",")}]`),

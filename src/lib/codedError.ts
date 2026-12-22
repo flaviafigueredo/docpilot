@@ -1,5 +1,5 @@
 // Lista fechada de códigos, para nenhum texto livre virar código por engano.
-export type OwnErrorCode = "emptyAnswer" | "invalidEmbedding" | `missingEnv:${string}`;
+export type OwnErrorCode = "emptyAnswer" | "chatTimeout" | "invalidEmbedding" | `missingEnv:${string}`;
 
 // Erro nosso com um código curto. O log registra só o código, nunca a mensagem.
 export class CodedError extends Error {

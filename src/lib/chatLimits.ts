@@ -1,5 +1,6 @@
 export const maxQuestionLength = 300;
 export const searchResultCount = 3;
+export const chatTimeoutMs = 30_000;
 
 export const emptyQuestionMessage = "Escreva uma pergunta.";
 export const questionTooLongMessage = "A pergunta pode ter no máximo 300 caracteres.";
