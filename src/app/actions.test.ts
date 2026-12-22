@@ -220,6 +220,19 @@ describe("uploadPdf", () => {
     expect(deleteBySession).toHaveBeenCalledWith(addChunksBySession.mock.calls[0][0]);
   });
 
+  it.each([
+    [429, "O demo está sem cota no momento. Tente mais tarde."],
+    [500, "Algo deu errado. Tente novamente."],
+  ])("mostra a mensagem certa quando o Gemini devolve %i", async (status, message) => {
+    extractPdfText.mockResolvedValue(validPages);
+    addChunksBySession.mockRejectedValue(Object.assign(new Error("Texto fictício de teste."), { status }));
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result).toEqual({ status: "error", message });
+    expect(readLoggedEvents()).toEqual([
+      expect.objectContaining({ event: "uploadFailed", errorName: "Error", errorCode: String(status) }),
+    ]);
+  });
+
   it("mantém a mensagem genérica se a limpeza também falhar", async () => {
     extractPdfText.mockResolvedValue(validPages);
     addChunksBySession.mockRejectedValue(new Error("connection refused"));
@@ -233,7 +246,9 @@ describe("uploadPdf", () => {
     const result = await uploadPdf(idle, buildForm(fakePdfBytes));
     expect(result.status).toBe("success");
     expect(result.sessionId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(addChunksBySession).toHaveBeenCalledWith(result.sessionId, expect.any(Array));
+    expect(addChunksBySession).toHaveBeenCalledWith(result.sessionId, [
+      { content: "Texto fictício de teste.", pageNumber: 1 },
+    ]);
     expect(deleteBySession).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,6 @@
 "use server";
 
-import { Document } from "@langchain/core/documents";
+import { quotaExceededMessage } from "@/lib/chatLimits";
 import { splitIntoChunks } from "@/lib/chunking";
 import { extractPdfText } from "@/lib/extractPdfText";
 import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
@@ -15,6 +15,7 @@ import {
   unexpectedErrorMessage,
 } from "@/lib/pdfLimits";
 import type { PdfReadResult } from "@/lib/extractPdfText";
+import { isQuotaError } from "@/lib/quotaError";
 import { addChunksBySession, deleteBySession } from "@/lib/vectorStore";
 
 export type UploadState = {
@@ -81,10 +82,7 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
     }
 
     sessionId = crypto.randomUUID();
-    await addChunksBySession(
-      sessionId,
-      chunks.map((chunk) => new Document({ pageContent: chunk.content, metadata: { page_number: chunk.pageNumber } })),
-    );
+    await addChunksBySession(sessionId, chunks);
 
     logEvent("uploadSucceeded", {
       requestId,
@@ -103,6 +101,6 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
         logEvent("uploadCleanupFailed", { requestId, ...describeError(cleanupError) });
       }
     }
-    return { status: "error", message: unexpectedErrorMessage };
+    return { status: "error", message: isQuotaError(error) ? quotaExceededMessage : unexpectedErrorMessage };
   }
 }

@@ -1,10 +1,9 @@
-import { Document } from "@langchain/core/documents";
+import { embeddingDimensions } from "../src/lib/documentEmbeddings";
 import {
   addChunksBySession,
   closeVectorStorePool,
   createEmbeddings,
   deleteBySession,
-  embeddingDimensions,
   searchBySession,
 } from "../src/lib/vectorStore";
 
@@ -31,11 +30,11 @@ async function main() {
     }
 
     await addChunksBySession(sessionA, [
-      new Document({ pageContent: "The fictional company Alpha sells blue bicycles in Lisbon.", metadata: { page_number: 1 } }),
-      new Document({ pageContent: "Alpha was founded by a fictional engineer named Marta.", metadata: { page_number: 2 } }),
+      { content: "The fictional company Alpha sells blue bicycles in Lisbon.", pageNumber: 1 },
+      { content: "Alpha was founded by a fictional engineer named Marta.", pageNumber: 2 },
     ]);
     await addChunksBySession(sessionB, [
-      new Document({ pageContent: "The fictional company Beta grows green tomatoes in Porto.", metadata: { page_number: 1 } }),
+      { content: "The fictional company Beta grows green tomatoes in Porto.", pageNumber: 1 },
     ]);
 
     const query = "What does the company sell or grow?";
@@ -51,6 +50,10 @@ async function main() {
     const bSeesA = resultsB.some((doc) => doc.pageContent.includes("Alpha"));
     if (aSeesB || bSeesA || resultsA.length !== 2 || resultsB.length !== 1) {
       throw new Error("Isolation failed: a session saw text from another session");
+    }
+    const pagesA = resultsA.map((doc) => doc.metadata.page_number).sort();
+    if (pagesA.join() !== "1,2") {
+      throw new Error(`Expected pages 1,2 in session A, got ${pagesA.join()}`);
     }
     console.log("\nOK: each session sees only its own text.");
 

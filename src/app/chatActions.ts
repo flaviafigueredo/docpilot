@@ -14,16 +14,13 @@ import { buildCitations, type Citation } from "@/lib/citation";
 import { CodedError } from "@/lib/codedError";
 import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
 import { unexpectedErrorMessage } from "@/lib/pdfLimits";
+import { isQuotaError } from "@/lib/quotaError";
 import { isValidSessionId } from "@/lib/sessionId";
 import { deleteBySession, searchBySession } from "@/lib/vectorStore";
 
 export type AskResult =
   | { status: "success"; answer: string; citations: Citation[] }
   | { status: "error"; message: string };
-
-function isQuotaError(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "status" in error && error.status === 429;
-}
 
 // O modelo pode devolver a frase de "não encontrado" com aspas ou sem o ponto final.
 function isNotFound(answer: string): boolean {
