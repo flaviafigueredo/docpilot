@@ -1,8 +1,9 @@
-import { chunksTableName, createPool, embeddingDimensions } from "../src/lib/vectorStore";
+import { embeddingDimensions } from "../src/lib/documentEmbeddings";
+import { chunksTableName, createPool } from "../src/lib/vectorStore";
 
 // Seguro para rodar várias vezes: todo comando usa IF NOT EXISTS.
 // session_id e page_number são gerados a partir da coluna metadata,
-// porque o store do LangChain grava apenas id, content, embedding e metadata.
+// porque a busca do LangChain filtra por metadata.
 const statements = [
   "CREATE EXTENSION IF NOT EXISTS vector",
   `CREATE TABLE IF NOT EXISTS ${chunksTableName} (
