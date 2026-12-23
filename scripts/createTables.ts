@@ -1,4 +1,5 @@
 import { embeddingDimensions } from "../src/lib/documentEmbeddings";
+import { usageLimitsTableName } from "../src/lib/usageReservation";
 import { chunksTableName, createPool } from "../src/lib/vectorStore";
 
 // Seguro para rodar várias vezes: todo comando usa IF NOT EXISTS.
@@ -17,6 +18,14 @@ const statements = [
   )`,
   `CREATE INDEX IF NOT EXISTS ${chunksTableName}_session_id_idx ON ${chunksTableName} (session_id)`,
   `CREATE INDEX IF NOT EXISTS ${chunksTableName}_created_at_idx ON ${chunksTableName} (created_at)`,
+  // Uma linha por visitante e por dia. A soma de todos fica na linha com ip_hash = 'global'.
+  `CREATE TABLE IF NOT EXISTS ${usageLimitsTableName} (
+    ip_hash text NOT NULL,
+    usage_date date NOT NULL,
+    upload_count integer NOT NULL DEFAULT 0 CHECK (upload_count >= 0),
+    question_count integer NOT NULL DEFAULT 0 CHECK (question_count >= 0),
+    PRIMARY KEY (ip_hash, usage_date)
+  )`,
 ];
 
 async function main() {
@@ -25,7 +34,7 @@ async function main() {
     for (const statement of statements) {
       await pool.query(statement);
     }
-    console.log(`Table "${chunksTableName}" is ready.`);
+    console.log(`Tables "${chunksTableName}" and "${usageLimitsTableName}" are ready.`);
   } finally {
     await pool.end();
   }
