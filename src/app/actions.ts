@@ -1,6 +1,8 @@
 "use server";
 
-import { quotaExceededMessage } from "@/lib/chatLimits";
+import { headers } from "next/headers";
+import { dailyLimitMessage, quotaExceededMessage } from "@/lib/chatLimits";
+import { readClientIp } from "@/lib/clientIp";
 import { buildDocumentChunks } from "@/lib/documentChunks";
 import { extractPdfText } from "@/lib/extractPdfText";
 import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
@@ -17,7 +19,8 @@ import {
 } from "@/lib/pdfLimits";
 import type { PdfReadResult } from "@/lib/extractPdfText";
 import { isQuotaError } from "@/lib/quotaError";
-import { addChunksBySession, deleteBySession } from "@/lib/vectorStore";
+import { reserveUsage, UsageLimitError } from "@/lib/usageReservation";
+import { addChunksBySession, deleteBySession, readEnv } from "@/lib/vectorStore";
 
 export type UploadState = {
   status: "idle" | "success" | "error";
@@ -86,6 +89,13 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
       return { status: "error", message: noTextMessage };
     }
 
+    // Vem antes da reserva, para um erro de configuração não gastar o limite.
+    readEnv("GEMINI_API_KEY");
+
+    // Vem depois das validações, para um arquivo recusado não gastar o limite, e antes do Gemini e do banco.
+    // Qualquer erro aqui cai no catch, então o envio nunca segue sem o uso contado.
+    await reserveUsage({ kind: "upload", clientIp: readClientIp(await headers()) });
+
     sessionId = crypto.randomUUID();
     await addChunksBySession(sessionId, chunks);
 
@@ -97,6 +107,10 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
     });
     return { status: "success", sessionId, fileName: file.name };
   } catch (error) {
+    if (error instanceof UsageLimitError) {
+      logEvent("limitReached", { requestId, kind: "upload", blockedBy: error.blockedBy });
+      return { status: "error", message: dailyLimitMessage };
+    }
     logEvent("uploadFailed", { requestId, durationMs: Date.now() - startedAt, ...describeError(error) });
     // O INSERT grava tudo ou nada, mas a resposta do banco pode se perder depois de ele gravar.
     // Como a pessoa vê um erro nesse caso, apaga a sessão para não deixar trechos órfãos.

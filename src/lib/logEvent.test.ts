@@ -25,6 +25,12 @@ describe("logEvent", () => {
     expect(console.log).not.toHaveBeenCalled();
   });
 
+  it.each(["upload", "question"] as const)("registra o tipo de uso e qual limite o recusou (%s)", (kind) => {
+    logEvent("limitReached", { requestId: createRequestId(), kind, blockedBy: "global" });
+
+    expect(readLoggedEvents()).toEqual([{ event: "limitReached", requestId: anyRequestId, kind, blockedBy: "global" }]);
+  });
+
   it("descarta campos que não estão na lista permitida", () => {
     const fields = { requestId: createRequestId(), question: "pergunta secreta", ip: "203.0.113.7", sessionId: "s1" };
 
@@ -59,6 +65,13 @@ describe("logEvent", () => {
     [freeRequestId, freeErrorName, freeErrorCode].forEach((fields) => logEvent("questionFailed", fields));
 
     expect(JSON.stringify(readLoggedEvents())).not.toContain("texto livre");
+  });
+
+  it("não compila com kind fora da lista", () => {
+    // @ts-expect-error kind só aceita "upload" ou "question".
+    const unknownKind: EventFields["kind"] = "download";
+
+    expect(["upload", "question"]).not.toContain(unknownKind);
   });
 
   it("ignora a falha do console", () => {

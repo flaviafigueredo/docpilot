@@ -1,15 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { anyRequestId, breakConsole, readConsoleText, readLoggedEvents, silenceConsole } from "@/lib/consoleCapture";
+import { CodedError } from "@/lib/codedError";
 import { InvalidPdfError, PdfPasswordError, PdfTooManyPagesError } from "@/lib/pdfErrors";
 
-// O vectorStore é simulado: nenhum teste chama o Gemini nem o banco de verdade.
+// O envio e a limpeza são simulados: nenhum teste chama o Gemini nem o banco. O readEnv é o verdadeiro.
 const addChunksBySession = vi.fn();
 const deleteBySession = vi.fn();
-vi.mock("@/lib/vectorStore", () => ({ addChunksBySession, deleteBySession }));
+vi.mock("@/lib/vectorStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/vectorStore")>()),
+  addChunksBySession,
+  deleteBySession,
+}));
 
 const extractPdfText = vi.fn();
 vi.mock("@/lib/extractPdfText", () => ({ extractPdfText }));
 
+// A reserva é simulada, mas o UsageLimitError é o verdadeiro, porque a action o reconhece pela classe.
+const reserveUsage = vi.fn();
+vi.mock("@/lib/usageReservation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/usageReservation")>()),
+  reserveUsage,
+}));
+
+const clientIp = "203.0.113.7";
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-forwarded-for": clientIp }) }));
+
+const { UsageLimitError } = await import("@/lib/usageReservation");
 const { uploadPdf } = await import("./actions");
 
 const idle = { status: "idle" as const };
@@ -41,14 +57,19 @@ describe("uploadPdf", () => {
     addChunksBySession.mockReset();
     deleteBySession.mockReset();
     extractPdfText.mockReset();
+    reserveUsage.mockReset();
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("GEMINI_API_KEY", "fake-key");
     silenceConsole();
   });
 
   afterEach(() => {
-    // O texto do PDF, o nome do arquivo e o session_id nunca podem aparecer no log.
+    vi.unstubAllEnvs();
+    // O texto do PDF, o nome do arquivo, o IP e o session_id nunca podem aparecer no log.
     const logged = readConsoleText();
     expect(logged).not.toContain("Texto fictício");
     expect(logged).not.toContain("teste.pdf");
+    expect(logged).not.toContain(clientIp);
     for (const [savedSessionId] of addChunksBySession.mock.calls) {
       expect(logged).not.toContain(savedSessionId);
     }
@@ -295,5 +316,97 @@ describe("uploadPdf", () => {
       { content: "Texto fictício de teste.", pageNumber: 1 },
     ]);
     expect(deleteBySession).not.toHaveBeenCalled();
+  });
+
+  it("reserva um uso de upload antes de gerar os vetores e salvar", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(reserveUsage.mock.calls).toEqual([[{ kind: "upload", clientIp }]]);
+    expect(reserveUsage.mock.invocationCallOrder[0]).toBeLessThan(addChunksBySession.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ["os vetores falham com 429", Object.assign(new Error("quota"), { status: 429 })],
+    ["os vetores falham com 500", Object.assign(new Error("server error"), { status: 500 })],
+    ["o salvamento falha", Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" })],
+  ])("reserva uma vez só quando %s", async (_label, error) => {
+    extractPdfText.mockResolvedValue(validPages);
+    addChunksBySession.mockRejectedValue(error);
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.status).toBe("error");
+    expect(addChunksBySession).toHaveBeenCalledTimes(1);
+    expect(reserveUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, ""])("não consome o limite sem a GEMINI_API_KEY (%j)", async (apiKey) => {
+    vi.stubEnv("GEMINI_API_KEY", apiKey);
+    extractPdfText.mockResolvedValue(validPages);
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result).toEqual({ status: "error", message: "Algo deu errado. Tente novamente." });
+    expect(reserveUsage).not.toHaveBeenCalled();
+    expect(addChunksBySession).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      {
+        event: "uploadFailed",
+        requestId: anyRequestId,
+        durationMs: expect.any(Number),
+        errorName: "CodedError",
+        errorCode: "missingEnv:GEMINI_API_KEY",
+      },
+    ]);
+  });
+
+  it.each(["ip", "global"] as const)("recusa o envio quando o limite é atingido (%s)", async (blockedBy) => {
+    extractPdfText.mockResolvedValue(validPages);
+    reserveUsage.mockRejectedValue(new UsageLimitError(blockedBy));
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result).toEqual({ status: "error", message: "O limite diário do demo foi atingido. Volte amanhã." });
+    expect(addChunksBySession).not.toHaveBeenCalled();
+    expect(deleteBySession).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([{ event: "limitReached", requestId: anyRequestId, kind: "upload", blockedBy }]);
+  });
+
+  it.each([
+    [Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }), "Error", "ECONNREFUSED"],
+    [new CodedError("missingEnv:IP_HASH_SECRET", "x"), "CodedError", "missingEnv:IP_HASH_SECRET"],
+    [new CodedError("missingEnv:DATABASE_URL", "x"), "CodedError", "missingEnv:DATABASE_URL"],
+  ])("recusa o envio quando a reserva falha (caso %#)", async (error, errorName, errorCode) => {
+    extractPdfText.mockResolvedValue(validPages);
+    reserveUsage.mockRejectedValue(error);
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result).toEqual({ status: "error", message: "Algo deu errado. Tente novamente." });
+    expect(addChunksBySession).not.toHaveBeenCalled();
+    expect(deleteBySession).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      { event: "uploadFailed", requestId: anyRequestId, durationMs: expect.any(Number), errorName, errorCode },
+    ]);
+  });
+
+  it.each([
+    ["vazio", new Uint8Array(0)],
+    ["acima de 4 MB", pdfBytesWithSize(maxBytes + 1)],
+    ["que não é PDF", new TextEncoder().encode("texto qualquer")],
+  ])("não consome o limite com arquivo %s", async (_label, bytes) => {
+    await uploadPdf(idle, buildForm(bytes));
+    expect(reserveUsage).not.toHaveBeenCalled();
+  });
+
+  it.each([new PdfPasswordError(), new PdfTooManyPagesError(21), new InvalidPdfError()])(
+    "não consome o limite quando a leitura recusa o arquivo (%s)",
+    async (error) => {
+      extractPdfText.mockRejectedValue(error);
+      await uploadPdf(idle, buildForm(fakePdfBytes));
+      expect(reserveUsage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["sem texto", [{ pageNumber: 1, text: " " }]],
+    ["acima do teto de texto", [{ pageNumber: 1, text: "a".repeat(60_001) }]],
+    ["acima do teto de trechos", buildShortPages(81)],
+  ])("não consome o limite com PDF %s", async (_label, pages) => {
+    extractPdfText.mockResolvedValue({ pages });
+    await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(reserveUsage).not.toHaveBeenCalled();
   });
 });
