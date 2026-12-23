@@ -1,3 +1,5 @@
+import type { UsageKind, UsageScope } from "./usageLimits";
+
 type EventName =
   | "uploadSucceeded"
   | "uploadRejected"
@@ -6,6 +8,7 @@ type EventName =
   | "questionAnswered"
   | "questionRejected"
   | "questionFailed"
+  | "limitReached"
   | "sessionReset"
   | "sessionResetFailed"
   | "databasePoolFailed";
@@ -48,6 +51,8 @@ export type EventFields = {
   pageCount?: number;
   chunkCount?: number;
   reason?: RejectionReason;
+  kind?: UsageKind;
+  blockedBy?: UsageScope;
   errorName?: ErrorName;
   errorCode?: ErrorCode;
 };
@@ -115,6 +120,8 @@ function buildLogLine(event: EventName, fields: EventFields): string {
     pageCount: fields.pageCount,
     chunkCount: fields.chunkCount,
     reason: fields.reason,
+    kind: fields.kind,
+    blockedBy: fields.blockedBy,
     errorName: fields.errorName === undefined ? undefined : toErrorName(fields.errorName),
     errorCode: toErrorCode(fields.errorCode),
   });

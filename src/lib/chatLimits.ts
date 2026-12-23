@@ -6,3 +6,4 @@ export const emptyQuestionMessage = "Escreva uma pergunta.";
 export const questionTooLongMessage = "A pergunta pode ter no máximo 300 caracteres.";
 export const notFoundMessage = "Não encontrei essa informação no documento.";
 export const quotaExceededMessage = "O demo está sem cota no momento. Tente mais tarde.";
+export const dailyLimitMessage = "O limite diário do demo foi atingido. Volte amanhã.";

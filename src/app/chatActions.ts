@@ -1,8 +1,10 @@
 "use server";
 
+import { headers } from "next/headers";
 import { buildPrompt } from "@/lib/buildPrompt";
 import {
   chatTimeoutMs,
+  dailyLimitMessage,
   emptyQuestionMessage,
   maxQuestionLength,
   notFoundMessage,
@@ -13,12 +15,14 @@ import {
 import { createChatModel } from "@/lib/chatModel";
 import { buildCitations, type Citation } from "@/lib/citation";
 import { cleanText } from "@/lib/cleanText";
+import { readClientIp } from "@/lib/clientIp";
 import { CodedError } from "@/lib/codedError";
 import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
 import { unexpectedErrorMessage } from "@/lib/pdfLimits";
 import { isQuotaError } from "@/lib/quotaError";
 import { isValidSessionId } from "@/lib/sessionId";
-import { deleteBySession, searchBySession } from "@/lib/vectorStore";
+import { reserveUsage, UsageLimitError } from "@/lib/usageReservation";
+import { deleteBySession, readEnv, searchBySession } from "@/lib/vectorStore";
 import { withChatTimeout } from "@/lib/withChatTimeout";
 
 export type AskResult =
@@ -51,6 +55,13 @@ export async function askQuestion(sessionId: string, question: string): Promise<
   }
 
   try {
+    // Vem antes da reserva, para um erro de configuração não gastar o limite.
+    readEnv("GEMINI_API_KEY");
+
+    // Vem antes da busca, que já chama o Gemini para gerar o vetor da pergunta.
+    // Qualquer erro aqui cai no catch, então a pergunta nunca segue sem o uso contado.
+    await reserveUsage({ kind: "question", clientIp: readClientIp(await headers()) });
+
     const chunks = await searchBySession(sessionId, cleanQuestion, searchResultCount);
     if (chunks.length === 0) {
       logEvent("questionAnswered", { requestId, durationMs: Date.now() - startedAt, chunkCount: 0 });
@@ -70,6 +81,10 @@ export async function askQuestion(sessionId: string, question: string): Promise<
 
     return { status: "success", answer, citations: buildCitations(chunks) };
   } catch (error) {
+    if (error instanceof UsageLimitError) {
+      logEvent("limitReached", { requestId, kind: "question", blockedBy: error.blockedBy });
+      return { status: "error", message: dailyLimitMessage };
+    }
     logEvent("questionFailed", { requestId, durationMs: Date.now() - startedAt, ...describeError(error) });
     return { status: "error", message: isQuotaError(error) ? quotaExceededMessage : unexpectedErrorMessage };
   }

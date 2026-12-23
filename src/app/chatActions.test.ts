@@ -1,15 +1,31 @@
 import { Document } from "@langchain/core/documents";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CodedError } from "@/lib/codedError";
 import { anyRequestId, breakConsole, readConsoleText, readLoggedEvents, silenceConsole } from "@/lib/consoleCapture";
 
-// O vectorStore e o modelo de chat são simulados: nenhum teste chama o Gemini nem o banco.
+// A busca, a limpeza e o chat são simulados: nenhum teste chama o Gemini nem o banco. O readEnv é o verdadeiro.
 const searchBySession = vi.fn();
 const deleteBySession = vi.fn();
-vi.mock("@/lib/vectorStore", () => ({ searchBySession, deleteBySession }));
+vi.mock("@/lib/vectorStore", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/vectorStore")>()),
+  searchBySession,
+  deleteBySession,
+}));
 
 const invoke = vi.fn();
 vi.mock("@/lib/chatModel", () => ({ createChatModel: () => ({ invoke }) }));
 
+// A reserva é simulada, mas o UsageLimitError é o verdadeiro, porque a action o reconhece pela classe.
+const reserveUsage = vi.fn();
+vi.mock("@/lib/usageReservation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/usageReservation")>()),
+  reserveUsage,
+}));
+
+const clientIp = "203.0.113.7";
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-forwarded-for": clientIp }) }));
+
+const { UsageLimitError } = await import("@/lib/usageReservation");
 const { askQuestion, resetSession } = await import("./chatActions");
 
 const sessionId = "123e4567-e89b-12d3-a456-426614174000";
@@ -19,16 +35,21 @@ beforeEach(() => {
   searchBySession.mockReset().mockResolvedValue(chunks);
   deleteBySession.mockReset();
   invoke.mockReset().mockResolvedValue({ text: "O prazo é de 10 dias." });
+  reserveUsage.mockReset();
+  vi.stubEnv("VERCEL", "1");
+  vi.stubEnv("GEMINI_API_KEY", "fake-key");
   silenceConsole();
 });
 
 afterEach(() => {
   vi.useRealTimers();
-  // A pergunta, o texto do documento e o session_id nunca podem aparecer no log.
+  vi.unstubAllEnvs();
+  // A pergunta, o texto do documento, o IP e o session_id nunca podem aparecer no log.
   const logged = readConsoleText();
   expect(logged).not.toContain(sessionId);
   expect(logged).not.toContain("Qual o prazo?");
   expect(logged).not.toContain("10 dias");
+  expect(logged).not.toContain(clientIp);
 });
 
 describe("askQuestion: validação", () => {
@@ -174,6 +195,90 @@ describe("askQuestion: erros", () => {
   });
 });
 
+describe("askQuestion: limite diário", () => {
+  it("reserva um uso de pergunta antes da busca e do chat", async () => {
+    await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(reserveUsage.mock.calls).toEqual([[{ kind: "question", clientIp }]]);
+    const [reserveOrder] = reserveUsage.mock.invocationCallOrder;
+    expect(reserveOrder).toBeLessThan(searchBySession.mock.invocationCallOrder[0]);
+    expect(reserveOrder).toBeLessThan(invoke.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ["a busca falha com 429", searchBySession, Object.assign(new Error("quota"), { status: 429 })],
+    ["a busca falha no banco", searchBySession, Object.assign(new Error("refused"), { code: "ECONNREFUSED" })],
+    ["o chat falha com 429", invoke, Object.assign(new Error("quota"), { status: 429 })],
+    ["o chat falha com 500", invoke, Object.assign(new Error("server error"), { status: 500 })],
+  ])("reserva uma vez só quando %s", async (_label, failingCall, error) => {
+    failingCall.mockRejectedValue(error);
+
+    const result = await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(result.status).toBe("error");
+    expect(failingCall).toHaveBeenCalledTimes(1);
+    expect(reserveUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, ""])("não consome o limite sem a GEMINI_API_KEY (%j)", async (apiKey) => {
+    vi.stubEnv("GEMINI_API_KEY", apiKey);
+
+    const result = await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(result).toEqual({ status: "error", message: "Algo deu errado. Tente novamente." });
+    expect(reserveUsage).not.toHaveBeenCalled();
+    expect(searchBySession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      {
+        event: "questionFailed",
+        requestId: anyRequestId,
+        durationMs: expect.any(Number),
+        errorName: "CodedError",
+        errorCode: "missingEnv:GEMINI_API_KEY",
+      },
+    ]);
+  });
+
+  it.each(["ip", "global"] as const)("recusa a pergunta quando o limite é atingido (%s)", async (blockedBy) => {
+    reserveUsage.mockRejectedValue(new UsageLimitError(blockedBy));
+
+    const result = await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(result).toEqual({ status: "error", message: "O limite diário do demo foi atingido. Volte amanhã." });
+    expect(searchBySession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([{ event: "limitReached", requestId: anyRequestId, kind: "question", blockedBy }]);
+  });
+
+  it.each([
+    [Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }), "Error", "ECONNREFUSED"],
+    [new CodedError("missingEnv:IP_HASH_SECRET", "x"), "CodedError", "missingEnv:IP_HASH_SECRET"],
+    [new CodedError("missingEnv:DATABASE_URL", "x"), "CodedError", "missingEnv:DATABASE_URL"],
+  ])("recusa a pergunta quando a reserva falha (caso %#)", async (error, errorName, errorCode) => {
+    reserveUsage.mockRejectedValue(error);
+
+    const result = await askQuestion(sessionId, "Qual o prazo?");
+
+    expect(result).toEqual({ status: "error", message: "Algo deu errado. Tente novamente." });
+    expect(searchBySession).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      { event: "questionFailed", requestId: anyRequestId, durationMs: expect.any(Number), errorName, errorCode },
+    ]);
+  });
+
+  it.each([
+    [sessionId, " \0\n "],
+    [sessionId, "a".repeat(301)],
+    ["abc", "Qual o prazo?"],
+  ])("não consome o limite com pedido inválido (caso %#)", async (id, question) => {
+    await askQuestion(id, question);
+
+    expect(reserveUsage).not.toHaveBeenCalled();
+  });
+});
+
 describe("askQuestion: log", () => {
   it.each([
     [[], 0],
@@ -231,6 +336,7 @@ describe("resetSession", () => {
     expect(await resetSession(sessionId)).toEqual({ status: "success" });
     expect(deleteBySession).toHaveBeenCalledWith(sessionId);
     expect(readLoggedEvents()).toEqual([{ event: "sessionReset", requestId: anyRequestId }]);
+    expect(reserveUsage).not.toHaveBeenCalled();
   });
 
   it("recusa sessionId inválido", async () => {
