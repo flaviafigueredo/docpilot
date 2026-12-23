@@ -70,7 +70,8 @@ function assertSessionId(sessionId: string): void {
 
 let sharedPool: pg.Pool | undefined;
 
-function getSharedPool(): pg.Pool {
+// Conexões reaproveitadas por todo o servidor, com os mesmos limites de tempo.
+export function getSharedPool(): pg.Pool {
   sharedPool ??= createPool();
   return sharedPool;
 }
