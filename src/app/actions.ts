@@ -1,11 +1,12 @@
 "use server";
 
 import { headers } from "next/headers";
+import { after } from "next/server";
 import { dailyLimitMessage, quotaExceededMessage } from "@/lib/chatLimits";
 import { readClientIp } from "@/lib/clientIp";
 import { buildDocumentChunks } from "@/lib/documentChunks";
 import { extractPdfText } from "@/lib/extractPdfText";
-import { createRequestId, describeError, logEvent } from "@/lib/logEvent";
+import { createRequestId, describeError, logEvent, type EventFields } from "@/lib/logEvent";
 import { InvalidPdfError, PdfPasswordError, PdfTooManyPagesError } from "@/lib/pdfErrors";
 import {
   corruptedPdfMessage,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/pdfLimits";
 import type { PdfReadResult } from "@/lib/extractPdfText";
 import { isQuotaError } from "@/lib/quotaError";
+import { cleanStaleData } from "@/lib/staleDataCleanup";
 import { reserveUsage, UsageLimitError } from "@/lib/usageReservation";
 import { addChunksBySession, deleteBySession, readEnv } from "@/lib/vectorStore";
 
@@ -30,6 +32,16 @@ export type UploadState = {
 };
 
 const pdfSignature = "%PDF-";
+
+// Agenda a faxina para depois da resposta, para a pessoa não esperar por ela.
+// O erro ao agendar para aqui: se chegasse ao catch do envio, apagaria a sessão que acabou de ser salva.
+function scheduleCleanup(requestId: EventFields["requestId"], currentSessionId: string): void {
+  try {
+    after(() => cleanStaleData({ requestId, currentSessionId }));
+  } catch (error) {
+    logEvent("staleDataCleanupFailed", { requestId, ...describeError(error) });
+  }
+}
 
 export async function uploadPdf(_previousState: UploadState, formData: FormData): Promise<UploadState> {
   const requestId = createRequestId();
@@ -96,8 +108,9 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
     // Qualquer erro aqui cai no catch, então o envio nunca segue sem o uso contado.
     await reserveUsage({ kind: "upload", clientIp: readClientIp(await headers()) });
 
-    sessionId = crypto.randomUUID();
-    await addChunksBySession(sessionId, chunks);
+    const newSessionId = crypto.randomUUID();
+    sessionId = newSessionId;
+    await addChunksBySession(newSessionId, chunks);
 
     logEvent("uploadSucceeded", {
       requestId,
@@ -105,6 +118,7 @@ export async function uploadPdf(_previousState: UploadState, formData: FormData)
       pageCount: readResult.pages.length,
       chunkCount: chunks.length,
     });
+    scheduleCleanup(requestId, newSessionId);
     return { status: "success", sessionId, fileName: file.name };
   } catch (error) {
     if (error instanceof UsageLimitError) {

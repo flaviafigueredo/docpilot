@@ -174,6 +174,19 @@ describe("searchBySession", () => {
   });
 });
 
+it.each([
+  [undefined, 15_000],
+  [5_000, 5_000],
+])("apaga só os trechos da sessão, no prazo pedido (%s) ou no padrão", async (timeoutMs, expectedTimeoutMs) => {
+  query.mockResolvedValue({ rowCount: 3 });
+
+  expect(await deleteBySession(sessionId, timeoutMs)).toBe(3);
+
+  expect(query.mock.calls).toEqual([
+    [{ text: "DELETE FROM chunks WHERE session_id = $1", values: [sessionId], query_timeout: expectedTimeoutMs }],
+  ]);
+});
+
 it.each(["", "abc", `${sessionId}' OR 1=1`])("recusa sessionId inválido (%j) sem chamar nada", async (invalid) => {
   await expect(addChunksBySession(invalid, [{ content: "Texto", pageNumber: 1 }])).rejects.toThrow("sessionId");
   await expect(searchBySession(invalid, "Pergunta?", 3)).rejects.toThrow("sessionId");

@@ -22,6 +22,13 @@ vi.mock("@/lib/usageReservation", async (importOriginal) => ({
   reserveUsage,
 }));
 
+const cleanStaleData = vi.fn();
+vi.mock("@/lib/staleDataCleanup", () => ({ cleanStaleData }));
+
+// Guarda o que foi agendado para depois da resposta, para cada teste decidir quando rodar.
+const after = vi.fn();
+vi.mock("next/server", () => ({ after }));
+
 const clientIp = "203.0.113.7";
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-forwarded-for": clientIp }) }));
 
@@ -58,6 +65,8 @@ describe("uploadPdf", () => {
     deleteBySession.mockReset();
     extractPdfText.mockReset();
     reserveUsage.mockReset();
+    cleanStaleData.mockReset();
+    after.mockReset();
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("GEMINI_API_KEY", "fake-key");
     silenceConsole();
@@ -87,6 +96,51 @@ describe("uploadPdf", () => {
         chunkCount: 1,
       },
     ]);
+  });
+
+  it("agenda a faxina só depois de salvar, com a sessão nova protegida", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(after.mock.invocationCallOrder[0]).toBeGreaterThan(addChunksBySession.mock.invocationCallOrder[0]);
+    expect(cleanStaleData).not.toHaveBeenCalled();
+
+    await after.mock.calls[0][0]();
+    expect(cleanStaleData.mock.calls).toEqual([
+      [{ requestId: expect.anything(), currentSessionId: result.sessionId }],
+    ]);
+  });
+
+  it("mantém o envio e a sessão quando o agendamento da faxina falha", async () => {
+    extractPdfText.mockResolvedValue(validPages);
+    after.mockImplementation(() => {
+      throw new Error("after unavailable");
+    });
+
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+
+    expect(result).toEqual({
+      status: "success",
+      sessionId: addChunksBySession.mock.calls[0][0],
+      fileName: "teste.pdf",
+    });
+    expect(deleteBySession).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      expect.objectContaining({ event: "uploadSucceeded" }),
+      { event: "staleDataCleanupFailed", requestId: anyRequestId, errorName: "Error" },
+    ]);
+  });
+
+  it.each([
+    ["na validação", () => extractPdfText.mockRejectedValue(new InvalidPdfError())],
+    ["pelo limite diário", () => reserveUsage.mockRejectedValue(new UsageLimitError("ip"))],
+    ["por erro ao salvar", () => addChunksBySession.mockRejectedValue(new Error("connection refused"))],
+  ])("não agenda a faxina quando o envio é recusado %s", async (_label, makeUploadFail) => {
+    extractPdfText.mockResolvedValue(validPages);
+    makeUploadFail();
+    const result = await uploadPdf(idle, buildForm(fakePdfBytes));
+    expect(result.status).toBe("error");
+    expect(after).not.toHaveBeenCalled();
   });
 
   it.each([

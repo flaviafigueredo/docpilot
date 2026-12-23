@@ -121,13 +121,19 @@ describe("askQuestion: resposta", () => {
     },
   );
 
-  it("responde que não encontrou sem chamar o chat quando não há trechos", async () => {
+  it("avisa que o documento expirou, sem chamar o chat, quando a sessão não tem trechos", async () => {
     searchBySession.mockResolvedValue([]);
 
     const result = await askQuestion(sessionId, "Qual o prazo?");
 
-    expect(result).toEqual({ status: "success", answer: "Não encontrei essa informação no documento.", citations: [] });
+    expect(result).toEqual({
+      status: "error",
+      message: "Este documento não está mais disponível. Envie o PDF novamente.",
+    });
     expect(invoke).not.toHaveBeenCalled();
+    expect(readLoggedEvents()).toEqual([
+      { event: "questionRejected", requestId: anyRequestId, reason: "expiredSession" },
+    ]);
   });
 });
 
@@ -280,16 +286,11 @@ describe("askQuestion: limite diário", () => {
 });
 
 describe("askQuestion: log", () => {
-  it.each([
-    [[], 0],
-    [chunks, 1],
-  ])("registra a quantidade de trechos da resposta (caso %#)", async (found, chunkCount) => {
-    searchBySession.mockResolvedValue(found);
-
+  it("registra a quantidade de trechos da resposta", async () => {
     await askQuestion(sessionId, "Qual o prazo?");
 
     expect(readLoggedEvents()).toEqual([
-      { event: "questionAnswered", requestId: anyRequestId, durationMs: expect.any(Number), chunkCount },
+      { event: "questionAnswered", requestId: anyRequestId, durationMs: expect.any(Number), chunkCount: 1 },
     ]);
   });
 
@@ -327,14 +328,14 @@ describe("console com falha", () => {
 
   it("ainda apaga a sessão", async () => {
     expect(await resetSession(sessionId)).toEqual({ status: "success" });
-    expect(deleteBySession).toHaveBeenCalledWith(sessionId);
+    expect(deleteBySession).toHaveBeenCalledWith(sessionId, 5_000);
   });
 });
 
 describe("resetSession", () => {
-  it("apaga só a sessão informada", async () => {
+  it("apaga só a sessão informada, com prazo de 5 segundos", async () => {
     expect(await resetSession(sessionId)).toEqual({ status: "success" });
-    expect(deleteBySession).toHaveBeenCalledWith(sessionId);
+    expect(deleteBySession).toHaveBeenCalledWith(sessionId, 5_000);
     expect(readLoggedEvents()).toEqual([{ event: "sessionReset", requestId: anyRequestId }]);
     expect(reserveUsage).not.toHaveBeenCalled();
   });

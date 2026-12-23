@@ -6,6 +6,7 @@ import { unexpectedErrorMessage } from "@/lib/pdfLimits";
 import { askQuestion, resetSession } from "./chatActions";
 import ChatMessage, { type Message } from "./ChatMessage";
 import styles from "./chat.module.css";
+import { leaveChat } from "./leaveChat";
 
 type ChatProps = { sessionId: string; fileName: string; onReset: () => void };
 
@@ -49,18 +50,7 @@ export default function Chat({ sessionId, fileName, onReset }: ChatProps) {
   }
 
   function handleReset() {
-    startResetting(async () => {
-      try {
-        const result = await resetSession(sessionId);
-        if (result.status === "success") {
-          onReset();
-          return;
-        }
-      } catch {
-        // A falha de rede cai na mesma mensagem genérica abaixo.
-      }
-      addMessage({ role: "error", text: unexpectedErrorMessage });
-    });
+    startResetting(() => leaveChat(() => resetSession(sessionId), onReset));
   }
 
   return (

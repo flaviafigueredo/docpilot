@@ -6,10 +6,12 @@ import {
   chatTimeoutMs,
   dailyLimitMessage,
   emptyQuestionMessage,
+  expiredSessionMessage,
   maxQuestionLength,
   notFoundMessage,
   questionTooLongMessage,
   quotaExceededMessage,
+  resetTimeoutMs,
   searchResultCount,
 } from "@/lib/chatLimits";
 import { createChatModel } from "@/lib/chatModel";
@@ -63,9 +65,10 @@ export async function askQuestion(sessionId: string, question: string): Promise<
     await reserveUsage({ kind: "question", clientIp: readClientIp(await headers()) });
 
     const chunks = await searchBySession(sessionId, cleanQuestion, searchResultCount);
+    // A busca não tem nota mínima, então zero trechos significa que a sessão foi apagada ou nunca existiu.
     if (chunks.length === 0) {
-      logEvent("questionAnswered", { requestId, durationMs: Date.now() - startedAt, chunkCount: 0 });
-      return { status: "success", answer: notFoundMessage, citations: [] };
+      logEvent("questionRejected", { requestId, reason: "expiredSession" });
+      return { status: "error", message: expiredSessionMessage };
     }
 
     const prompt = buildPrompt(cleanQuestion, chunks);
@@ -96,7 +99,7 @@ export async function resetSession(sessionId: string): Promise<{ status: "succes
     return { status: "error" };
   }
   try {
-    await deleteBySession(sessionId);
+    await deleteBySession(sessionId, resetTimeoutMs);
     logEvent("sessionReset", { requestId });
     return { status: "success" };
   } catch (error) {
