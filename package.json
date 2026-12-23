@@ -10,7 +10,8 @@
     "test": "vitest run",
     "db:create": "node --env-file=.env.local --import tsx scripts/createTables.ts",
     "db:test": "node --env-file=.env.local --import tsx scripts/testVectorStore.ts",
-    "db:test-limits": "node --env-file=.env.local --import tsx scripts/testUsageLimits.ts"
+    "db:test-limits": "node --env-file=.env.local --import tsx scripts/testUsageLimits.ts",
+    "db:test-cleanup": "node --env-file=.env.local --import tsx scripts/testStaleCleanup.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

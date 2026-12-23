@@ -18,8 +18,8 @@ describe("logEvent", () => {
     expect(console.log).toHaveBeenCalledTimes(1);
   });
 
-  it("usa console.error nas falhas", () => {
-    logEvent("uploadFailed", { requestId: createRequestId() });
+  it.each(["uploadFailed", "staleDataCleanupFailed"] as const)("usa console.error nas falhas (%s)", (event) => {
+    logEvent(event, { requestId: createRequestId() });
 
     expect(console.error).toHaveBeenCalledTimes(1);
     expect(console.log).not.toHaveBeenCalled();

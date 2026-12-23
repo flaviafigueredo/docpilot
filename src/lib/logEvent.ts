@@ -11,6 +11,8 @@ type EventName =
   | "limitReached"
   | "sessionReset"
   | "sessionResetFailed"
+  | "staleDataDeleted"
+  | "staleDataCleanupFailed"
   | "databasePoolFailed";
 
 type RejectionReason =
@@ -22,6 +24,7 @@ type RejectionReason =
   | "noText"
   | "tooMuchText"
   | "invalidSession"
+  | "expiredSession"
   | "emptyQuestion"
   | "questionTooLong";
 
@@ -62,6 +65,7 @@ const failureEvents = new Set<EventName>([
   "uploadCleanupFailed",
   "questionFailed",
   "sessionResetFailed",
+  "staleDataCleanupFailed",
   "databasePoolFailed",
 ]);
 

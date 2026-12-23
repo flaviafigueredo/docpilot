@@ -1,7 +1,7 @@
 import { PGVectorStore } from "@langchain/community/vectorstores/pgvector";
 import type { Document } from "@langchain/core/documents";
 import type { EmbeddingsInterface } from "@langchain/core/embeddings";
-import pg from "pg";
+import pg, { type QueryConfig } from "pg";
 import type { TextChunk } from "./chunking";
 import { CodedError } from "./codedError";
 import { embedTexts } from "./documentEmbeddings";
@@ -113,9 +113,20 @@ export async function searchBySession(sessionId: string, query: string, k: numbe
   return createVectorStore(getSharedPool()).similaritySearch(query, k, { session_id: sessionId });
 }
 
-// Apaga apenas os chunks de uma sessão.
-export async function deleteBySession(sessionId: string): Promise<number> {
+// Monta uma consulta com prazo próprio, como pool.query(buildTimedQuery("DELETE ... $1", [id], 5_000)).
+// O pg aceita query_timeout por consulta, mas o tipo QueryConfig não declara esse campo.
+export function buildTimedQuery(
+  text: string,
+  values: unknown[],
+  timeoutMs: number,
+): QueryConfig & { query_timeout: number } {
+  return { text, values, query_timeout: timeoutMs };
+}
+
+// Apaga apenas os chunks de uma sessão. O prazo vale para a consulta, sem contar a espera pela conexão.
+export async function deleteBySession(sessionId: string, timeoutMs = queryTimeoutMs): Promise<number> {
   assertSessionId(sessionId);
-  const result = await getSharedPool().query(`DELETE FROM ${chunksTableName} WHERE session_id = $1`, [sessionId]);
+  const deleteSql = `DELETE FROM ${chunksTableName} WHERE session_id = $1`;
+  const result = await getSharedPool().query(buildTimedQuery(deleteSql, [sessionId], timeoutMs));
   return result.rowCount ?? 0;
 }
